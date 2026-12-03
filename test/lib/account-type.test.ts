@@ -13,6 +13,14 @@ describe("guessAccountType", () => {
     assert.equal(guessAccountType(acct("Upstart", "Upstart")), "LOAN");
   });
 
+  test("a car loan named only Auto or Vehicle is a LOAN", () => {
+    assert.equal(guessAccountType(acct("Auto", "Canyon Credit Union")), "LOAN");
+    assert.equal(guessAccountType(acct("Vehicle *4421", "Canyon Credit Union")), "LOAN");
+    assert.equal(guessAccountType(acct("Automobile", "Canyon Credit Union")), "LOAN");
+    assert.equal(guessAccountType(acct("Auto Savings", "Canyon Credit Union")), "SAVINGS");
+    assert.equal(guessAccountType(acct("Automatic Savings", "Canyon Credit Union")), "SAVINGS");
+  });
+
   test("existing classifications are unchanged", () => {
     assert.equal(guessAccountType(acct("Money Market", "Canyon Credit Union")), "SAVINGS");
     assert.equal(guessAccountType(acct("Checking", "Canyon Credit Union")), "CHECKING");

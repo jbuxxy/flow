@@ -177,27 +177,42 @@ export function AccountEditor({
   const [linkPending, startLinkTransition] = useTransition();
   const [typePending, startTypeTransition] = useTransition();
 
-  // One control for "what is this account" (2026-11-06) — replaces both the
-  // separate Card/Loan toggle a linked debt used to show and a standalone
-  // Type field above it, which said the same thing twice. Fixes a sync
-  // misclassification (a HELOC landing in Other) and sticks across syncs via
-  // Account.accountTypeOverridden; Credit Card/Loan also sets the linked
-  // debt's kind (see setAccountType). Fires immediately, like the Wallet/
-  // Target toggles beside it.
+  // One control for "what is this account" (2026-11-06). The compact
+  // dropdown that replaced the labeled Type field sat unlabeled next to APY,
+  // and its menu is absolutely positioned — on this page that menu is clipped,
+  // so a misclassified account (an auto loan left in Other) had nothing you
+  // could actually change. These options stay in the document flow. The choice
+  // sticks across syncs via Account.accountTypeOverridden; Credit Card/Loan
+  // also sets the linked debt's kind (see setAccountType). Fires immediately,
+  // like the Wallet/Target toggles beside it.
   const typePicker = (
-    <span className="w-36 shrink-0" title="Account Type">
-      <SelectField
-        value={accountType}
-        disabled={typePending}
-        onChange={(v) => {
-          if (v === accountType) return;
-          startTypeTransition(() => toasted(() => setAccountType(accountId, v), "Account Type Updated"));
-        }}
-        options={ACCOUNT_TYPE_OPTIONS}
-        searchable={false}
-        small
-      />
-    </span>
+    <div className="flex flex-col gap-1">
+      <span className="text-xs text-gray-500 dark:text-neutral-400">Type</span>
+      <div className="flex flex-wrap gap-1" role="group" aria-label="Account Type">
+        {ACCOUNT_TYPE_OPTIONS.map((opt) => {
+          const selected = opt.value === accountType;
+          return (
+            <button
+              key={opt.value}
+              type="button"
+              disabled={typePending}
+              aria-pressed={selected}
+              onClick={() => {
+                if (selected) return;
+                startTypeTransition(() => toasted(() => setAccountType(accountId, opt.value), "Account Type Updated"));
+              }}
+              className={`rounded-md px-2 py-1 text-xs font-medium disabled:opacity-50 ${
+                selected
+                  ? "bg-blue-900 text-white dark:bg-blue-700"
+                  : "border border-neutral-300 text-neutral-600 hover:border-neutral-400 dark:border-neutral-700 dark:text-neutral-300"
+              }`}
+            >
+              {opt.label}
+            </button>
+          );
+        })}
+      </div>
+    </div>
   );
 
   return (
@@ -238,6 +253,7 @@ export function AccountEditor({
       {editing && (
         <div className="mt-3 flex w-full flex-col gap-3 rounded-lg border border-blue-100 dark:border-neutral-800 p-3">
           {state.error && <p className="text-xs text-red-600 dark:text-red-400">{state.error}</p>}
+          {typePicker}
           {/* APY + the Use-for-Transactions toggle share one line (household
               request 2026-09-08); the toggle is an icon button mirroring the
               Wallet classification badge up by the account name. For a debt
@@ -245,7 +261,6 @@ export function AccountEditor({
               debt panel's own first row instead. */}
           {(showApy || !debt) && (
             <div className="flex items-end gap-3">
-              {!debt && typePicker}
               {showApy && (
                 <label className="flex w-28 shrink-0 flex-col gap-1 text-xs text-gray-500 dark:text-neutral-400">
                   APY
@@ -282,16 +297,15 @@ export function AccountEditor({
               <input type="hidden" name="cadence" value={debt.cadence} />
               <input type="hidden" name="tolerance" value={debt.toleranceCents !== null ? String(debt.toleranceCents / 100) : ""} />
               {/* Fixed field order (household layout request, 2026-09-08):
-                  Type + membership toggles / APR·Minimum·Due Date /
-                  no-minimum opt-out / Bucket·Category. The two membership
-                  toggles are icon-only here — each mirrors the matching
-                  classification badge up by the account name (Wallet = used
-                  for transactions, Target = in the payoff plan), so flipping
-                  one makes that badge appear or vanish. They fire their own
-                  server actions immediately (not part of the form submit),
-                  same as before. */}
+                  membership toggles / APR·Minimum·Due Date / no-minimum
+                  opt-out / Bucket·Category. Type is the labeled control
+                  above this panel. The two membership toggles are icon-only
+                  here — each mirrors the matching classification badge up by
+                  the account name (Wallet = used for transactions, Target =
+                  in the payoff plan), so flipping one makes that badge appear
+                  or vanish. They fire their own server actions immediately
+                  (not part of the form submit), same as before. */}
               <div className="flex flex-wrap items-center gap-2">
-                {typePicker}
                 <button
                   type="button"
                   disabled={budgetPending}

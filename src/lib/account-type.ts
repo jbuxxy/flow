@@ -52,6 +52,11 @@ export function guessAccountType(a: SimpleFinAccount): AccountType {
   // SAVINGS since that's what it behaves like for net worth/cash purposes.
   if (name.includes("saving") || name.includes("money market")) return "SAVINGS";
   if (name.includes("checking")) return "CHECKING";
+  // A car loan often arrives as just "Auto" or "Vehicle" — "auto loan" already
+  // matched the keyword above, but the bare product name never contains
+  // "loan" (2026-12-02). Checked after deposit keywords so "Auto Savings"
+  // stays a savings account. Word boundaries keep "automatic" from matching.
+  if (/\b(auto|automobile|automotive|vehicle|car)\b/.test(name)) return "LOAN";
   if (KNOWN_CARD_ISSUERS.some((issuer) => orgName.includes(issuer))) return "CREDIT_CARD";
   if (KNOWN_LOAN_LENDERS.some((lender) => orgName.includes(lender))) return "LOAN";
   return "OTHER";
