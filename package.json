@@ -21,7 +21,7 @@
     "@simplewebauthn/server": "^14.0.3",
     "imapflow": "^2.2.1",
     "lucide-react": "^1.50.0",
-    "mailparser": "^3.9.33",
+    "mailparser": "^3.15.13",
     "next": "16.3.8",
     "next-auth": "^5.0.0-beta.32",
     "otplib": "^13.5.0",
