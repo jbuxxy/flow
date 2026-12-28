@@ -755,6 +755,12 @@ model Transaction {
   aiSuggestedBucketId String?
   aiSuggestedBucket   Bucket? @relation("AiSuggestedBucket", fields: [aiSuggestedBucketId], references: [id], onDelete: SetNull)
 
+  // Set when the AI was asked about this transaction and said nothing fits:
+  // a fingerprint of that question (src/lib/ai-no-fit.ts). The sync doesn't
+  // ask again until the question changes — a new bucket, a new hint, a
+  // receipt naming the merchant. null = never asked, or never answered.
+  aiNoFitKey String?
+
   // null for SYNCED transactions (no human added them)
   createdByUserId String?
   createdByUser   User?   @relation(fields: [createdByUserId], references: [id])

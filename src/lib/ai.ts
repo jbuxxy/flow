@@ -67,13 +67,17 @@ function resolveBucketSuggestions(
 // Real incident: a fresh reclassification test misfiled an SHL mortgage
 // payment and Chase Credit Card payment as "Subscriptions" before this was
 // added.
+//
+// Returns null (not an empty map) when no AI provider is configured or the
+// call failed, so the caller can tell "nothing fits" from "never answered"
+// and only remembers the former (Transaction.aiNoFitKey).
 export async function suggestBucketsForMerchants(
   householdId: string,
   merchants: { merchant: string; amountCents: number }[],
   buckets: { id: string; name: string; aiInstructions?: string | null }[],
-): Promise<Map<string, BucketSuggestion>> {
+): Promise<Map<string, BucketSuggestion> | null> {
   const config = await getHouseholdAiConfig(householdId);
-  if (!config || merchants.length === 0 || buckets.length === 0) return new Map();
+  if (!config || merchants.length === 0 || buckets.length === 0) return null;
 
   // Buckets without a household-written hint render as a bare name, exactly
   // as before (no prompt-size regression for the common case) — only a
@@ -113,7 +117,7 @@ export async function suggestBucketsForMerchants(
     schema,
     { feature: "bucket-suggest" },
   );
-  if (!parsed) return new Map();
+  if (!parsed) return null;
 
   return resolveBucketSuggestions(
     buckets,
@@ -332,6 +336,8 @@ export type P2PClassification = { bucketName: string | null; categoryName: strin
 // MerchantRule (a rule keyed on "venmo" would be meaningless across
 // unrelated payments), just labeled examples in the prompt for the model to
 // pattern-match new transactions against by amount/timing/label similarity.
+// Returns null when there was no answer at all, same as
+// suggestBucketsForMerchants above.
 export async function suggestP2PClassifications(
   householdId: string,
   transactions: { id: string; party?: string | null; receiptNote?: string | null; amountCents: number; occurredOn: Date; label: string | null; notes: string | null }[],
@@ -346,10 +352,10 @@ export async function suggestP2PClassifications(
     bucketName: string | null;
     categoryName: string | null;
   }[],
-): Promise<Map<string, P2PClassification>> {
+): Promise<Map<string, P2PClassification> | null> {
   const result = new Map<string, P2PClassification>();
   const config = await getHouseholdAiConfig(householdId);
-  if (!config || transactions.length === 0 || (buckets.length === 0 && categories.length === 0)) return result;
+  if (!config || transactions.length === 0 || (buckets.length === 0 && categories.length === 0)) return null;
 
   const describe = (t: { party?: string | null; receiptNote?: string | null; amountCents: number; occurredOn: Date; label: string | null; notes: string | null }) => {
     const parts = [formatCents(t.amountCents), t.occurredOn.toISOString().slice(0, 10)];
@@ -407,7 +413,7 @@ export async function suggestP2PClassifications(
   const parsed = await callJson<{
     results: { id: string; bucketName: string | null; categoryName: string | null; confidence: number }[];
   }>(householdId, config, prompt, schema, { feature: "p2p-classify" });
-  if (!parsed) return result;
+  if (!parsed) return null;
 
   const bucketNamed = nameLookup(buckets.map((b) => b.name));
   const categoryNamed = nameLookup(categories.map((c) => c.name));

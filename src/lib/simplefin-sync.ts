@@ -9,6 +9,7 @@ import { checkAndSendGoalAlerts } from "@/lib/savings";
 import { autoApplyAdHocIncomeToBuckets } from "@/lib/bucket-ad-hoc-topup";
 import { checkAndSendBucketAlertsFor } from "@/lib/buckets";
 import { suggestBucketsForMerchants, suggestCategoriesForMerchants, suggestP2PClassifications } from "@/lib/ai";
+import { ordinaryNoFitKey, p2pNoFitKey } from "@/lib/ai-no-fit";
 import { pollHouseholdEmails, matchReceipts, purgeStaleReceipts } from "@/lib/receipt-sync";
 import { singleFlight, trackSync } from "@/lib/sync-in-flight";
 import { matchBillNoticeAmounts, purgeStaleBillNotices } from "@/lib/bill-notice-sync";
@@ -1133,6 +1134,7 @@ export async function categorizeUncategorizedTransactions(householdId: string): 
         notes: true,
         aiSuggestedBucketId: true,
         aiSuggestedCategoryId: true,
+        aiNoFitKey: true,
         pending: true,
         account: { select: { accountType: true, budgetTracked: true } },
       },
@@ -1254,14 +1256,14 @@ export async function categorizeUncategorizedTransactions(householdId: string): 
     (d) => d.minPaymentCents > 0 && !resolveBnplKeyword(d, bnplKeywords),
   );
 
-  const needsAi: { id: string; merchant: string; amountCents: number }[] = [];
+  const needsAi: { id: string; merchant: string; amountCents: number; noFitKey: string }[] = [];
   // P2P debits needing a bucket/category guess — collected separately from
   // needsAi above (see the treatAsP2P branch below): P2P merchant text
   // has no per-merchant signal to batch on, so this goes through
   // suggestP2PClassifications instead of suggestBucketsForMerchants/
   // suggestCategoriesForMerchants, one call per transaction batch rather
   // than per unique merchant.
-  const needsAiP2P: { id: string; merchant: string; party: string | null; receiptNote: string | null; amountCents: number; occurredOn: Date; label: string | null; notes: string | null }[] =
+  const needsAiP2P: { id: string; merchant: string; party: string | null; receiptNote: string | null; amountCents: number; occurredOn: Date; label: string | null; notes: string | null; aiNoFitKey: string | null }[] =
     [];
 
   // Runs first, over the whole pool: a real self-transfer is a stronger,
@@ -1663,13 +1665,16 @@ export async function categorizeUncategorizedTransactions(householdId: string): 
     // mirroring the existing P2P income-confirm flow) rather than being left
     // silently uncategorized the way it used to be.
     if (treatAsP2P) {
-      needsAiP2P.push({ id: t.id, merchant: t.merchant, party: t.resolvedMerchant ?? null, receiptNote: t.receiptNote ?? null, amountCents: t.amountCents, occurredOn: t.occurredOn, label: t.label, notes: t.notes });
+      needsAiP2P.push({ id: t.id, merchant: t.merchant, party: t.resolvedMerchant ?? null, receiptNote: t.receiptNote ?? null, amountCents: t.amountCents, occurredOn: t.occurredOn, label: t.label, notes: t.notes, aiNoFitKey: t.aiNoFitKey });
       continue;
     }
     // effectiveMerchant, not t.merchant — so a receipt-resolved P2P charge
     // is batched and (on a confident result) gets its MerchantRule written
     // under the real party name, not "Venmo".
-    needsAi.push({ id: t.id, merchant: effectiveMerchantText, amountCents: t.amountCents });
+    const noFitKey = ordinaryNoFitKey({ merchant: effectiveMerchantText, amountCents: t.amountCents }, buckets);
+    // Already asked exactly this, and the answer was that nothing fits.
+    if (t.aiNoFitKey === noFitKey) continue;
+    needsAi.push({ id: t.id, merchant: effectiveMerchantText, amountCents: t.amountCents, noFitKey });
   }
 
   if (needsAi.length > 0 && buckets.length > 0) {
@@ -1704,7 +1709,7 @@ export async function categorizeUncategorizedTransactions(householdId: string): 
 // same early-return structure.
 async function runOrdinaryAiSuggestions(
   householdId: string,
-  needsAi: { id: string; merchant: string; amountCents: number }[],
+  needsAi: { id: string; merchant: string; amountCents: number; noFitKey: string }[],
   buckets: { id: string; name: string; aiInstructions?: string | null }[],
   categories: { id: string; name: string; bucketId: string | null }[],
   autoAssignableBucketIds: Set<string>,
@@ -1728,9 +1733,14 @@ async function runOrdinaryAiSuggestions(
   // schema comment on BillCategory.bucketId), so it has to be known before
   // category suggestion can even pick the right candidate list.
   const bucketSuggestions = new Map<string, { bucketName: string | null; confidence: number }>();
+  // Merchants in a batch the AI actually answered, as opposed to a failed
+  // call — only these can be remembered as "nothing fits" below.
+  const answeredMerchants = new Set<string>();
   for (let i = 0; i < uniqueNeedsAi.length; i += AI_BATCH_SIZE) {
     const batch = uniqueNeedsAi.slice(i, i + AI_BATCH_SIZE);
     const batchResult = await suggestBucketsForMerchants(householdId, batch, buckets);
+    if (!batchResult) continue;
+    for (const m of batch) answeredMerchants.add(m.merchant);
     for (const [merchant, suggestion] of batchResult) bucketSuggestions.set(merchant, suggestion);
   }
 
@@ -1774,7 +1784,14 @@ async function runOrdinaryAiSuggestions(
     const category = categorySuggestion?.categoryName
       ? categoriesByBucketId.get(bucket?.id ?? "")?.find((c) => c.name === categorySuggestion.categoryName)
       : undefined;
-    if (!bucket && !category) continue;
+    if (!bucket && !category) {
+      // Remember a "nothing fits" answer, or this transaction is sent again
+      // on every sync until it ages out.
+      if (answeredMerchants.has(t.merchant)) {
+        await db.transaction.update({ where: { id: t.id }, data: { aiNoFitKey: t.noFitKey } });
+      }
+      continue;
+    }
 
     // Cache every AI result, confident or not, so this merchant is never
     // sent to Gemini again — the confidence gates below only control
@@ -1839,7 +1856,7 @@ async function runOrdinaryAiSuggestions(
 // (a rule keyed on "venmo" would be meaningless across unrelated payments).
 async function runP2PAiSuggestions(
   householdId: string,
-  needsAiP2P: { id: string; merchant: string; party: string | null; receiptNote: string | null; amountCents: number; occurredOn: Date; label: string | null; notes: string | null }[],
+  needsAiP2P: { id: string; merchant: string; party: string | null; receiptNote: string | null; amountCents: number; occurredOn: Date; label: string | null; notes: string | null; aiNoFitKey: string | null }[],
   buckets: { id: string; name: string }[],
   categories: { id: string; name: string }[],
 ): Promise<void> {
@@ -1880,20 +1897,32 @@ async function runP2PAiSuggestions(
     categoryName: h.category?.name ?? null,
   }));
 
+  // Leaves out payments already asked about with exactly these details,
+  // options and precedent, where the answer was that nothing fits.
+  const toAsk = needsAiP2P
+    .map((t) => ({ ...t, noFitKey: p2pNoFitKey(t, buckets, categories, p2pHistory) }))
+    .filter((t) => t.aiNoFitKey !== t.noFitKey);
+
   const P2P_AI_BATCH_SIZE = 20;
+  const answeredIds = new Set<string>();
   const suggestions = new Map<string, { bucketName: string | null; categoryName: string | null; confidence: number }>();
-  for (let i = 0; i < needsAiP2P.length; i += P2P_AI_BATCH_SIZE) {
-    const batch = needsAiP2P.slice(i, i + P2P_AI_BATCH_SIZE);
+  for (let i = 0; i < toAsk.length; i += P2P_AI_BATCH_SIZE) {
+    const batch = toAsk.slice(i, i + P2P_AI_BATCH_SIZE);
     const batchResult = await suggestP2PClassifications(householdId, batch, buckets, categories, p2pHistory);
+    if (!batchResult) continue;
+    for (const t of batch) answeredIds.add(t.id);
     for (const [id, suggestion] of batchResult) suggestions.set(id, suggestion);
   }
 
-  for (const t of needsAiP2P) {
+  for (const t of toAsk) {
+    if (!answeredIds.has(t.id)) continue;
     const suggestion = suggestions.get(t.id);
-    if (!suggestion) continue;
-    const bucket = suggestion.bucketName ? buckets.find((b) => b.name === suggestion.bucketName) : undefined;
-    const category = suggestion.categoryName ? categories.find((c) => c.name === suggestion.categoryName) : undefined;
-    if (!bucket && !category) continue;
+    const bucket = suggestion?.bucketName ? buckets.find((b) => b.name === suggestion.bucketName) : undefined;
+    const category = suggestion?.categoryName ? categories.find((c) => c.name === suggestion.categoryName) : undefined;
+    if (!bucket && !category) {
+      await db.transaction.update({ where: { id: t.id }, data: { aiNoFitKey: t.noFitKey } });
+      continue;
+    }
 
     // Never auto-commits bucketId/categoryId, regardless of confidence —
     // "it could be anything," per the household's own framing (2026-08-23).

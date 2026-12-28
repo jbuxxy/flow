@@ -67,7 +67,7 @@ const DEFAULT_MODEL: Record<AiProvider, string> = {
   // providers') are never dated (e.g. "claude-haiku-4-5", not
   // "claude-haiku-4-5-20251001"); a dated variant here was stale and would
   // eventually 404 as older snapshots roll off.
-  ANTHROPIC: "claude-haiku-4-5",
+  ANTHROPIC: "claude-haiku-5-5",
   // Not independently verified against OpenAI's current model list —
   // confirm before relying on it in production.
   OPENAI: "gpt-5-mini",
@@ -213,12 +213,16 @@ async function callOpenAiCompatible(
 async function callAnthropic(
   apiKey: string,
   prompt: string,
-  schema?: object,
+  schema: object | undefined,
+  thinking: AiThinking,
 ): Promise<ProviderResult> {
   const model = DEFAULT_MODEL.ANTHROPIC;
   const body: Record<string, unknown> = {
     model,
-    max_tokens: 2048,
+    // Thinking counts toward this cap, and Haiku 5.5 thinks by default on
+    // text calls (a forced tool call skips it). It's a ceiling, not a cost.
+    max_tokens: 8192,
+    output_config: { effort: thinking },
     messages: [{ role: "user", content: prompt }],
   };
   if (schema) {
@@ -256,7 +260,8 @@ async function callAnthropic(
 // ai.ts names its feature and (optionally) a level; "low" is the default —
 // enough for the batch categorization/extraction most calls are — and
 // "medium" is for the few long-form planning/report prompts. Mapped onto
-// Gemini's thinkingLevel and OpenAI's reasoning_effort (same vocabulary).
+// Gemini's thinkingLevel, OpenAI's reasoning_effort and Anthropic's effort
+// (same vocabulary).
 export type AiThinking = "low" | "medium";
 export type AiCallOptions = { feature: string; thinking?: AiThinking };
 
@@ -374,6 +379,6 @@ function dispatch(
     case "GROK":
       return callOpenAiCompatible("https://api.x.ai/v1", config.apiKey, DEFAULT_MODEL.GROK, prompt, schema);
     case "ANTHROPIC":
-      return callAnthropic(config.apiKey, prompt, schema);
+      return callAnthropic(config.apiKey, prompt, schema, thinking);
   }
 }
